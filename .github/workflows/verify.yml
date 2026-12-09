@@ -17,13 +17,13 @@ jobs:
           persist-credentials: false
       - name: Check Bash syntax
         run: |
-          for script in fun install.sh uninstall.sh installer/dependencies.sh fun_app/legacy_savers.sh scripts/final-prepush.sh; do
+          for script in fun install.sh uninstall.sh installer/dependencies.sh fun_app/legacy_savers.sh; do
             bash -n "$script" || exit 1
           done
       - name: Compile Python
         run: |
           /usr/bin/python3 -m py_compile extras.py fun-config fun-idle
-          /usr/bin/python3 -m compileall -q fun_app installer scripts tests tools
+          /usr/bin/python3 -m compileall -q fun_app installer tests tools
       - name: Run unit and integration tests
         run: /usr/bin/python3 -m unittest discover -s tests -p 'test_*.py'
       - name: Exercise every active scene

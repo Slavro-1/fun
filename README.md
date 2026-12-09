@@ -85,7 +85,7 @@ After installing or upgrading, **log out and back in**. The installer updates on
 | Plasma and other X11 desktops | Uses an advancing `xprintidle` counter on the native X display. Install the distribution's `xprintidle` package if needed. GNOME X11 first tries Mutter. Already-readable input devices are a legacy X11 fallback after actual input is seen. |
 | Only logind hints available | Some desktops never update the hint. The watcher withholds activation until it observes both timestamped idle and active transitions. Timing then starts at the desktop's idle hint, so activation can be later than the configured delay. `--diagnose` reports an unverified hint as a limitation. |
 
-Automatic activation requires a local graphical logind session whose active and lock state can be identified, plus `loginctl` and `busctl` with JSON output. A session with ambiguous identity or unreadable required policy data is unsuitable. The watcher checks logind idle blockers, KDE PowerDevil screen policy and GNOME idle inhibition where applicable. Wayland compositors can suppress an idle event without identifying the inhibiting app. Watcher-launched screensavers leave locking and suspend under desktop control. An earlier desktop lock or suspend can therefore prevent activation. Input-device permissions do not need to change. For a confirmed AC-policy example, see [Investigating a KDE idle blocker](docs/idle-inhibition.md).
+Automatic activation requires a local graphical logind session whose active and lock state can be identified, plus `loginctl` and `busctl` with JSON output. A session with ambiguous identity or unreadable required policy data is unsuitable. The watcher checks logind idle blockers, KDE PowerDevil screen policy and GNOME idle inhibition where applicable. Wayland compositors can suppress an idle event without identifying the inhibiting app. Watcher-launched screensavers leave locking and suspend under desktop control. An earlier desktop lock or suspend can therefore prevent activation. Input-device permissions do not need to change.
 
 Kitty is the default terminal. A `FUN_TERMINAL` override is the **entire foreground launch command**, including `fun`. Configure it in the desktop login environment. A command that detaches or hands the window to an existing terminal server cannot provide reliable child ownership. To test a terminal independently, run:
 
@@ -148,7 +148,7 @@ contains the scene implementations and active registry. `fun_app/renderers/`
 handles playback and terminal output. The GTK settings app and idle watcher
 live in `fun_app/gui/` and `fun_app/idle/`. Installer internals live in
 `installer/`, automated tests in `tests/`, and renderer diagnostics in
-`tools/rendering/`. Maintainer verification scripts live in `scripts/`.
+`tools/rendering/`.
 
 From the repository root, run the regression suite and scene checks:
 
@@ -156,8 +156,6 @@ From the repository root, run the regression suite and scene checks:
 /usr/bin/python3 -m unittest discover -s tests -p 'test_*.py'
 ./fun --selftest
 ```
-
-For renderer and desktop checks, see the [release checklist](docs/release-checklist.md).
 
 ## License
 
