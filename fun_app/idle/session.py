@@ -111,6 +111,46 @@ def kde_inhibition_detail(interface, path):
     return ' (' + prefix + ': ' + ', '.join(labels[:8]) + ')'
 
 
+def kde_power_advisory(idle_minutes, charging_only):
+    """Read-only check comparing fun-idle delay against KDE lock/DPMS timers (never edits KDE)."""
+    from pathlib import Path
+    import configparser
+
+    cfg_dir = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config')
+    idle_sec = max(1.0, float(idle_minutes) * 60.0)
+    warnings = []
+
+    lock_rc = cfg_dir / 'kscreenlockerrc'
+    if lock_rc.is_file():
+        cp = configparser.ConfigParser(interpolation=None)
+        try:
+            cp.read(lock_rc)
+            autolock = cp.get('Daemon', 'Autolock', fallback='true').strip().lower() != 'false'
+            if autolock:
+                timeout_min = float(cp.get('Daemon', 'Timeout', fallback='5'))
+                if 0 < timeout_min * 60.0 <= idle_sec:
+                    warnings.append(f'KDE screen lock ({timeout_min:g}m) may activate before or at the same time as fun-idle ({idle_minutes:g}m)')
+        except (OSError, ValueError, configparser.Error):
+            pass
+
+    pm_rc = cfg_dir / 'powermanagementprofilesrc'
+    if pm_rc.is_file():
+        cp = configparser.ConfigParser(interpolation=None)
+        try:
+            cp.read(pm_rc)
+            profiles = ['AC'] if charging_only else ['AC', 'Battery']
+            for prof in profiles:
+                sec = f'{prof}][DPMSControl'
+                if cp.has_section(sec) and cp.has_option(sec, 'idleTime'):
+                    dpms_sec = float(cp.get(sec, 'idleTime'))
+                    if 0 < dpms_sec <= idle_sec:
+                        warnings.append(f'KDE {prof} DPMS off ({dpms_sec/60:g}m) may activate before or at the same time as fun-idle ({idle_minutes:g}m)')
+        except (OSError, ValueError, configparser.Error):
+            pass
+
+    return '; '.join(warnings)
+
+
 def blockers(session):
     reasons = []
     if session.get('Active') != 'yes' or session.get('LockedHint') != 'no' or session.get('State') != 'active':

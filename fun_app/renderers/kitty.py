@@ -309,7 +309,8 @@ class KittyGraphics:
             if self.active and self.term is not None:
                 # Finish an interrupted APC before deleting the placement on the alt screen.
                 tail = _GFX_END + _gfx_command('m=0,q=2') if self.interrupted else b''
-                self.term.write(tail + self.delete + (b'\x1b[?2026l' if self.interrupted else b''))
+                sync_stop = b'\x1b[?2026l' if self.term.sync_pending else b''
+                self.term.write(tail + self.delete + sync_stop)
         finally:
             self.active = self.interrupted = False
             if self.shm is not None:

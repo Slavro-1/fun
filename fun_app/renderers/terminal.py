@@ -83,8 +83,9 @@ class Terminal:
     def write(self, data):
         if not data:
             return
-        if data.startswith(b'\x1b[?2026h'):
-            self.sync_pending = True
+        starts_sync = data.startswith(b'\x1b[?2026h')
+        ends_sync = data.endswith(b'\x1b[?2026l')
+        written = 0
         mv = memoryview(data)
         while mv:
             try:
@@ -94,8 +95,11 @@ class Terminal:
                 continue
             except OSError:
                 raise SystemExit(0)       # terminal went away
+            written += n
+            if starts_sync and written >= len(b'\x1b[?2026h') and not (ends_sync and written == len(data)):
+                self.sync_pending = True
             mv = mv[n:]
-        if data.endswith(b'\x1b[?2026l'):
+        if ends_sync:
             self.sync_pending = False
 
     def enter(self):
@@ -120,7 +124,9 @@ class Terminal:
             return
         self.active = False
         try:
-            self.write((b'\x1b[?2026l' if self.sync_pending else b'') + self.LEAVE)
+            if self.sync_pending:
+                self.write(b'\x1b[?2026l')
+            self.write(self.LEAVE)
         except BaseException:
             pass
         try:
@@ -142,6 +148,11 @@ class Terminal:
             r, _, _ = select.select([self.in_fd], [], [], timeout)
             if r:
                 data = os.read(self.in_fd, 64)
+                if data == b'\x1b':
+                    # Allow a split escape sequence to finish arriving.
+                    continuation, _, _ = select.select([self.in_fd], [], [], .015)
+                    if continuation:
+                        data += os.read(self.in_fd, 32)
                 if b'q' in data or b'Q' in data or data == b'\x1b':
                     return True
         except (OSError, ValueError):

@@ -118,6 +118,12 @@ class LoginTests(unittest.TestCase):
                     watcher.terminate()
 
     def test_live_cli_test_then_normal_delay_and_no_duplicate(self):
+        self.exercise_cli_test(startup_reset=False)
+
+    def test_live_cli_startup_reset_fails_and_restores_delay(self):
+        self.exercise_cli_test(startup_reset=True)
+
+    def exercise_cli_test(self, *, startup_reset):
         script(self.bin / 'loginctl', '''cat <<EOF
 Id=3
 User=$(id -u)
@@ -129,7 +135,8 @@ State=active
 LockedHint=no
 EOF''')
         script(self.bin / 'busctl', """echo '{"type":"a(ssssuu)","data":[[]]}'""")
-        script(self.bin / 'terminal', 'echo "$$" > "$HOME/terminal.pid"; exec sleep 120')
+        startup = 'touch "$INPUT"; ' if startup_reset else ''
+        script(self.bin / 'terminal', f'echo "$$" > "$HOME/terminal.pid"; {startup}exec sleep 120')
         script(self.bin / 'systemctl', 'exit 1')
         activity = self.root / 'last-input'
         activity.touch()
@@ -160,10 +167,22 @@ EOF''')
                             time.sleep(.05)
                         self.assertTrue(pidfile.exists())
                         pid = int(pidfile.read_text())
-                        activity.touch()
-                        output = test.communicate(timeout=5)[0]
-                        self.assertEqual(test.returncode, 0, output)
-                        self.assertIn('PASS:', output)
+                        if not startup_reset:
+                            deadline = time.monotonic() + 6
+                            while time.monotonic() < deadline:
+                                state = json.loads(states[0].read_text())
+                                if 'Terminal stable' in state['result']:
+                                    break
+                                time.sleep(.05)
+                            self.assertIn('Terminal stable', state['result'])
+                            activity.touch()
+                        output = test.communicate(timeout=6)[0]
+                        if startup_reset:
+                            self.assertEqual(test.returncode, 1, output)
+                            self.assertIn('FAIL: terminal dismissed before stability dwell completed', output)
+                        else:
+                            self.assertEqual(test.returncode, 0, output)
+                            self.assertIn('PASS: automatic launch, idle dwell, and activity dismissal observed', output)
                         with self.assertRaises(ProcessLookupError):
                             os.kill(pid, 0)
                     finally:

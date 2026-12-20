@@ -11,6 +11,7 @@ import signal
 import stat
 import subprocess
 import sys
+import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 PREFIX = Path('/usr/local')
@@ -399,10 +400,19 @@ def operate(action, system=False):
 def validate_sources():
     for name in SOURCES:
         path = ROOT / name
-        if name in ('fun', 'fun_app/legacy_savers.sh'):
+        data = path.read_bytes()
+        if not data:
+            raise ValueError(f'Empty source file: {name}')
+        if name in ('fun', 'fun_app/legacy_savers.sh') or name.endswith('.sh'):
             subprocess.run(['/bin/bash', '-n', path], check=True)
+        elif name in ('fun-idle', 'fun-config') or name.endswith('.py'):
+            compile(data, str(path), 'exec')
+        elif name.endswith('.toml'):
+            tomllib.loads(data.decode('utf-8'))
+        elif name.endswith('.json'):
+            json.loads(data.decode('utf-8'))
         else:
-            compile(path.read_bytes(), str(path), 'exec')
+            data.decode('utf-8')
 
 
 if __name__ == '__main__':

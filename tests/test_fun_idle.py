@@ -196,6 +196,7 @@ class WatcherTests(unittest.TestCase):
         self.backend.idle.return_value = 0
         self.proc = Mock()
         self.proc.poll.return_value = None
+        self.proc.returncode = 0
         self.launch = self.mock(idle, 'start_saver', return_value=self.proc)
         self.stop = self.mock(idle, 'stop_saver')
         self.policy = self.mock(idle, 'conditions', return_value=[])
@@ -278,6 +279,14 @@ class WatcherTests(unittest.TestCase):
         self.clock.return_value += 10
         self.w.step()
         self.assertIn('launched', self.w.result)
+        self.w.step()
+        self.assertIsNone(self.w.ready_at)
+        self.clock.return_value += idle.SAVER_STARTUP_SECONDS
+        self.w.step()
+        self.assertIn('verifying stability', self.w.result)
+        self.clock.return_value += idle.TEST_DWELL_SECONDS
+        self.w.step()
+        self.assertIn('Terminal stable', self.w.result)
         self.backend.pump.return_value = True
         self.backend.idle.return_value = 0
         self.w.step()

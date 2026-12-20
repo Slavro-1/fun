@@ -45,6 +45,8 @@ def refresh_settings():
 
 
 POLL = 2.0
+SAVER_STARTUP_SECONDS = 0.5
+TEST_DWELL_SECONDS = 2.0
 CACHE = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "fun")
 LOGF = os.path.join(CACHE, "idle.log")
 FUN = os.environ.get("FUN_BIN", str(COMMANDS / "fun"))
@@ -324,7 +326,7 @@ def stop_saver(proc):
             os.killpg(proc.pid, sig)
         except ProcessLookupError:
             break
-        deadline = time.monotonic() + 1
+        deadline = time.monotonic() + (2.5 if sig == signal.SIGTERM else 1.0)
         while time.monotonic() < deadline:
             proc.poll()
             try:
@@ -412,6 +414,7 @@ class Watcher:
         self.rt = rt
         self.window = ExitStack()
         self.backend = self.proc = self.sid = None
+        self.launch_at = self.ready_at = self.stable_at = None
         self.threshold = None
         self.token = self.finished = None
         self.result = ''
@@ -426,6 +429,7 @@ class Watcher:
         if self.proc is not None:
             self.window.close()
             self.proc = None
+            self.launch_at = self.ready_at = self.stable_at = None
             log('saver stopped: ' + reason)
 
     def reset(self):
@@ -525,25 +529,14 @@ class Watcher:
         idle = self.backend.idle() >= threshold
         if active or not idle:
             self.latched = False
-        if self.proc and self.proc.poll() is not None:
-            code = self.proc.returncode
-            self.stop('terminal exited')
-            self.reason = (f'launch failed: terminal exited ({code}); see saver.err' if code else
-                           'terminal exited; waiting for fresh activity')
-            self.end_test('FAIL: terminal exited before activity was observed')
-            return
-        if self.proc and (active or not idle):
-            self.stop('activity/resumed')
-            self.end_test('PASS: automatic launch and activity dismissal observed' if active else
-                          'FAIL: idle ended without an observed activity event')
-            self.reason = 'activity observed'
+        now = time.monotonic()
+        if self.proc and self.update_running_saver(now, active, idle, testing):
             return
         if not idle and not self.proc:
             self.reason = 'waiting for idle'
             return
         if self.latched and not self.proc:
             return
-        now = time.monotonic()
         if not self.proc or now >= self.policy_at:
             self.blocked = conditions(self.sid)
             self.policy_at = now + 2
@@ -556,7 +549,7 @@ class Watcher:
             if testing and self.finished != self.token:
                 self.result = self.reason
             return
-        if not self.proc and (not testing or now - self.armed >= threshold):
+        if not self.proc and (not testing or time.monotonic() - self.armed >= threshold):
             # Recheck input that arrived during the policy queries.
             if self.backend.pump(0) or self.backend.idle() < threshold:
                 return
@@ -567,9 +560,58 @@ class Watcher:
                 self.reason = 'launch failed: ' + str(exc)
                 self.end_test('FAIL: ' + self.reason)
             else:
-                self.reason = 'saver running'
+                self.launch_at = time.monotonic()
+                self.reason = 'checking terminal startup'
                 if testing:
-                    self.result = 'Terminal launched; move the mouse to dismiss'
+                    self.result = 'Terminal launched; checking startup'
+
+    def update_running_saver(self, now, active, idle, testing):
+        proc = self.proc
+        code = proc.poll()
+        activity = 'activity observed' if active else 'idle ended without an observed activity event'
+        resumed = active or not idle
+        if resumed and self.ready_at is None:
+            log('idle reset during terminal startup')
+
+        failure = None
+        if code is not None and self.ready_at is None:
+            failure = f'terminal exited during startup (status {code})'
+        elif testing and self.stable_at is None and (code is not None or resumed):
+            detail = f'terminal exited with status {code}' if code is not None else activity
+            failure = f'terminal dismissed before stability dwell completed ({detail})'
+        elif code is not None and not (testing and active and code == 0):
+            self.stop('terminal exited')
+            self.reason = (f'launch failed: terminal exited ({code}); see saver.err' if code else
+                           'terminal exited; waiting for fresh activity')
+            self.end_test(f'FAIL: terminal exited with status {code} before clean activity dismissal')
+            return True
+        elif resumed:
+            self.stop(activity)
+            self.reason = activity
+            if testing:
+                if not active:
+                    self.end_test('FAIL: ' + activity)
+                elif proc.returncode not in (0, -signal.SIGTERM, 128 + signal.SIGTERM):
+                    self.end_test(f'FAIL: terminal did not shut down cleanly (rc={proc.returncode})')
+                else:
+                    self.end_test('PASS: automatic launch, idle dwell, and activity dismissal observed')
+            return True
+
+        if failure:
+            self.stop(failure)
+            self.reason = 'launch failed: ' + failure + '; see saver.err'
+            self.end_test('FAIL: ' + failure)
+            return True
+        if self.ready_at is None and now - self.launch_at >= SAVER_STARTUP_SECONDS:
+            self.ready_at = now
+            self.reason = 'saver running'
+            if testing:
+                self.result = 'Terminal running; verifying stability with no input...'
+        if (testing and self.ready_at is not None and self.stable_at is None
+                and now - self.ready_at >= TEST_DWELL_SECONDS):
+            self.stable_at = now
+            self.result = 'Terminal stable; move mouse or press a key to dismiss'
+        return False
 
 
 def watch(rt):
@@ -629,6 +671,10 @@ def report(rt):
           '| charger-only:', state.get('charging_only', CHARGING_ONLY))
     reasons = conditions(sid)
     print('Session / inhibitor checks:', ', '.join(reasons) or 'clear')
+    if 'KDE' in os.getenv('XDG_CURRENT_DESKTOP', '').upper():
+        advisory = session.kde_power_advisory(state.get('minutes', IDLE_MIN), state.get('charging_only', CHARGING_ONLY))
+        if advisory:
+            print('Desktop power timer advisory:', advisory)
     print('Backend selection (in session preference order):', ' | '.join(state.get('notes') or notes))
     print('Backend:', state.get('backend', be.name if be else 'none'), '|', state.get('evidence', evidence))
     print('Idle state:', state.get('reason', 'watcher has no live observations'))

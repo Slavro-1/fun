@@ -67,7 +67,7 @@ class Runtime:
             stream.truncate(0)
             stream.write(token)
             stream.flush()
-            print('Leave input untouched for 10 seconds. Move the mouse once the saver is visible.', flush=True)
+            print('Leave input untouched until the test prompts you to dismiss the saver.', flush=True)
             deadline = time.monotonic() + 120
             last = ''
             while time.monotonic() < deadline:
@@ -80,8 +80,8 @@ class Runtime:
                     if message != last:
                         print(time.strftime('%T'), message, flush=True)
                         last = message
-                    if message.startswith(('PASS', 'FAIL')) and state.get('threshold') == state['minutes'] * 60:
-                        return int(message.startswith('FAIL'))
+                    if message.startswith(('PASS:', 'FAIL:')) and state.get('threshold') == state['minutes'] * 60:
+                        return int(message.startswith('FAIL:'))
                 time.sleep(.2)
             print('Test timed out. Check fun-idle --diagnose for blockers.')
             return 1

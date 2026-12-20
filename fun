@@ -47,9 +47,13 @@ log() { printf '%s %s\n' "$(date '+%F %T')" "$*" >> "$LOG" 2>/dev/null; }
 
 # Put the terminal back in a sane state (cursor, autowrap, alt screen, colours, echo).
 reset_term() {
-  # A clean renderer has finished its synchronized update. Recover partial
-  # output from a failed child or a legacy external program.
-  if [[ ${1:-1} != 0 ]]; then printf '\e[?2026l'; fi
+  # Python's finally block closes synchronized updates on normal exit, errors,
+  # and handled signals. Only send CSI ? 2026 l when a child died to an
+  # unhandled fatal signal (e.g. SIGKILL=137, SIGSEGV=139).
+  local rc=${1:-0}
+  if (( rc > 128 && rc <= 192 && rc != 129 && rc != 130 && rc != 143 )); then
+    printf '\e[?2026l'
+  fi
   printf '\e[0m\e[?7h\e[?25h\e[?1049l'
   stty sane 2>/dev/null
 }
@@ -76,25 +80,27 @@ case "$1" in
   --selftest) python3 "$EXTRAS" --selftest; exit ;;
   --scene)
     [ -n "$2" ] || { echo "usage: fun --scene NAME   (fun --list shows names)"; exit 1; }
-    trap 'reset_term "$?"' EXIT
+    scene_rc=0
+    trap 'reset_term "$scene_rc"' EXIT
     python3 "$EXTRAS" "$2" <&0 &
     scene_pid=$!
-    trap 'kill -TERM "$scene_pid" 2>/dev/null; wait "$scene_pid"; exit 130' INT TERM HUP
-    wait "$scene_pid"; rc=$?
-    exit "$rc" ;;
+    trap 'trap "" INT TERM HUP; kill -TERM "$scene_pid" 2>/dev/null; wait "$scene_pid"; scene_rc=$?; exit 130' INT TERM HUP
+    wait "$scene_pid"; scene_rc=$?
+    exit "$scene_rc" ;;
   --test)
     secs="${2:-6}"; pass=0; bad=0; badlist=""
-    trap 'reset_term; exit 130' INT TERM HUP
+    trap 'reset_term 0; exit 130' INT TERM HUP
     load_active_scenes || exit 1
     for s in "${active[@]}"; do
       clear
       err=$(timeout --foreground -k 3 "$secs" python3 "$EXTRAS" "$s" 2>&1 >/dev/tty); rc=$?
-      reset_term
+      reset_term "$rc"
       if [ "$rc" = 124 ] || [ "$rc" = 0 ]; then pass=$((pass+1)); printf 'PASS  %s\n' "$s"
       else bad=$((bad+1)); badlist="$badlist $s"; printf 'FAIL  %-14s rc=%s %s\n' "$s" "$rc" "$err"; fi
     done
     echo "---- $pass passed, $bad failed${badlist:+:$badlist}"
     [ "$bad" = 0 ]; exit $? ;;
+  ?*) echo "fun: unrecognized option '$1'" >&2; exit 2 ;;
 esac
 
 # Each entry owns an argv array. Shuffle the integer indexes, never shell text.
@@ -158,10 +164,12 @@ if (( ! ${#SAVERS[@]} )); then
 fi
 
 child=""
-cleanup() { reset_term; clear; }
+cleanup() { reset_term "${1:-0}"; clear; }
 on_signal() {
-  if [ -n "$child" ]; then kill -TERM "$child" 2>/dev/null; wait "$child" 2>/dev/null; fi
-  cleanup; exit 0
+  trap "" INT TERM HUP
+  local rc=0
+  if [ -n "$child" ]; then kill -TERM "$child" 2>/dev/null; wait "$child" 2>/dev/null; rc=$?; fi
+  cleanup "$rc"; exit 0
 }
 trap on_signal INT TERM HUP
 # TOML accepts fractional minutes; convert once before integer jitter arithmetic.
@@ -191,7 +199,7 @@ while :; do
     child=$!
     wait "$child"; rc=$?
     child=""
-    cleanup
+    cleanup "$rc"
 
     # 0 = quit normally, 124 = ran its full time, 130/143 = interrupted; anything else is a failure
     case "$rc" in 0|124|130|143) ;; *) log "saver failed rc=$rc: ${cmd[*]}" ;; esac

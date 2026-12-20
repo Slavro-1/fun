@@ -3,7 +3,9 @@ from pathlib import Path
 import random
 import re
 import sys
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -14,6 +16,7 @@ from fun_app.renderers.kitty import KittyGraphics, _PosixShm, _rgb_bytes, make_g
 from fun_app.renderers.playback import _shm_available
 from fun_app.scenes.base import make_scene
 from fun_app.scenes.registry import SCENES
+from fun_app.renderers.terminal import Terminal
 from gfxdecode import Commands, Decoder, live_shm
 
 
@@ -214,6 +217,141 @@ class KittyRendererTests(unittest.TestCase):
             self.assertEqual(frames[0].pixels, _ref_rgb_bytes(pixels, width, dither=True))
         finally:
             kg.shm.clear()
+
+
+class SyncOutputPairingTests(unittest.TestCase):
+    @staticmethod
+    def _assert_strictly_paired(stream):
+        starts = stream.count(b'\x1b[?2026h')
+        stops = stream.count(b'\x1b[?2026l')
+        assert starts == stops, f'unbalanced sync output: starts={starts}, stops={stops}'
+        depth = 0
+        for match in re.finditer(rb'\x1b\[\?2026([hl])', stream):
+            if match.group(1) == b'h':
+                depth += 1
+                assert depth == 1, 'nested synchronized update start'
+            else:
+                depth -= 1
+                assert depth == 0, 'unpaired synchronized update stop'
+        assert depth == 0
+
+    def test_normal_exit_paired_sync_output(self):
+        out = bytearray()
+        term = Terminal()
+        term.fd = 99
+        term.in_fd = -1
+        with patch('fun_app.renderers.terminal.os.isatty', return_value=False), \
+             patch('fun_app.renderers.terminal.os.write', side_effect=lambda _fd, mv: (out.extend(mv), len(mv))[1]):
+            kg = KittyGraphics(term)
+            term.enter()
+            try:
+                kg.show([0x102030] * 48, SimpleNamespace(W=8, H=6, gfx_dither=False), 80, 24)
+            finally:
+                kg.close()
+                term.leave()
+        stream = bytes(out)
+        self.assertEqual(stream.count(b'\x1b[?2026h'), 1)
+        self.assertEqual(stream.count(b'\x1b[?2026l'), 1)
+        self._assert_strictly_paired(stream)
+        self.assertTrue(stream.endswith(Terminal.LEAVE))
+
+    def test_interrupted_mid_frame_emits_single_sync_stop(self):
+        out = bytearray()
+        term = Terminal()
+        term.fd = 99
+        term.in_fd = -1
+        writes = 0
+
+        def partial_write(_fd, mv):
+            nonlocal writes
+            writes += 1
+            if writes == 2:
+                # Write only the start (including \x1b[?2026h), then interrupt on the next write.
+                chunk = bytes(mv[:16])
+                out.extend(chunk)
+                return len(chunk)
+            if writes == 3:
+                raise SystemExit(0)
+            out.extend(mv)
+            return len(mv)
+
+        with patch('fun_app.renderers.terminal.os.isatty', return_value=False), \
+             patch('fun_app.renderers.terminal.os.write', side_effect=partial_write):
+            kg = KittyGraphics(term)
+            term.enter()
+            with self.assertRaises(SystemExit):
+                try:
+                    kg.show([0x102030] * 48, SimpleNamespace(W=8, H=6, gfx_dither=False), 80, 24)
+                finally:
+                    kg.close()
+                    term.leave()
+        stream = bytes(out)
+        self.assertEqual(stream.count(b'\x1b[?2026h'), 1)
+        self.assertEqual(stream.count(b'\x1b[?2026l'), 1)
+        self._assert_strictly_paired(stream)
+        self.assertFalse(term.sync_pending)
+
+    def test_interrupted_before_sync_start_emits_zero_sync_stops(self):
+        out = bytearray()
+        term = Terminal()
+        term.fd = 99
+        term.in_fd = -1
+        writes = 0
+
+        def fail_frame_write(_fd, mv):
+            nonlocal writes
+            writes += 1
+            if writes == 2:
+                raise KeyboardInterrupt()
+            out.extend(mv)
+            return len(mv)
+
+        with patch('fun_app.renderers.terminal.os.isatty', return_value=False), \
+             patch('fun_app.renderers.terminal.os.write', side_effect=fail_frame_write):
+            kg = KittyGraphics(term)
+            term.enter()
+            with self.assertRaises(KeyboardInterrupt):
+                try:
+                    kg.show([0x102030] * 48, SimpleNamespace(W=8, H=6, gfx_dither=False), 80, 24)
+                finally:
+                    kg.close()
+                    term.leave()
+        stream = bytes(out)
+        self.assertEqual(stream.count(b'\x1b[?2026h'), 0)
+        self.assertEqual(stream.count(b'\x1b[?2026l'), 0)
+
+    def test_close_with_stale_interrupted_flag_does_not_emit_extra_stop(self):
+        out = bytearray()
+        term = Terminal()
+        term.fd = 99
+        term.in_fd = -1
+        with patch('fun_app.renderers.terminal.os.isatty', return_value=False), \
+             patch('fun_app.renderers.terminal.os.write', side_effect=lambda _fd, mv: (out.extend(mv), len(mv))[1]):
+            kg = KittyGraphics(term)
+            term.enter()
+            kg.show([0x102030] * 48, SimpleNamespace(W=8, H=6, gfx_dither=False), 80, 24)
+            kg.interrupted = True
+            kg.close()
+            term.leave()
+        stream = bytes(out)
+        self.assertEqual(stream.count(b'\x1b[?2026h'), 1)
+        self.assertEqual(stream.count(b'\x1b[?2026l'), 1)
+        self._assert_strictly_paired(stream)
+
+class TerminalInputTests(unittest.TestCase):
+    def test_bare_escape_quits(self):
+        term = Terminal()
+        term.tty_in = True
+        with patch('fun_app.renderers.terminal.select.select', side_effect=[([0], [], []), ([], [], [])]), \
+             patch('fun_app.renderers.terminal.os.read', return_value=b'\x1b'):
+            self.assertTrue(term.wait(0))
+
+    def test_split_arrow_does_not_quit(self):
+        term = Terminal()
+        term.tty_in = True
+        with patch('fun_app.renderers.terminal.select.select', return_value=([0], [], [])), \
+             patch('fun_app.renderers.terminal.os.read', side_effect=[b'\x1b', b'[D']):
+            self.assertFalse(term.wait(0))
 
 
 if __name__ == '__main__':
